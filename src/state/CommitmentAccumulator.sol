@@ -9,15 +9,14 @@ import { ICommitmentAccumulator } from "../interfaces/ICommitmentAccumulator.sol
 
 import { SHA256 } from "../libs/SHA256.sol";
 
+import { ImprovedMerkleTree } from "./ImprovedMerkleTree.sol";
+
 contract CommitmentAccumulator is ICommitmentAccumulator {
     using MerkleTree for MerkleTree.Bytes32PushTree;
     using EnumerableSet for EnumerableSet.Bytes32Set;
-
     using Arrays for bytes32[];
 
-    // slither-disable-next-line max-line-length
-    /// @dev Obtained from `sha256("EMPTY_LEAF")`.
-    bytes32 internal constant _EMPTY_LEAF_HASH = 0x283d1bb3a401a7e0302d0ffb9102c8fc1f4730c2715a2bfd46a9d9209d5965e0;
+    uint256 internal constant _COMMITMENT_INDEX_OFFSET = 1;
 
     MerkleTree.Bytes32PushTree internal _merkleTree;
     EnumerableSet.Bytes32Set internal _roots;
@@ -25,20 +24,10 @@ contract CommitmentAccumulator is ICommitmentAccumulator {
     // TODO Use a better merkle tree implementation that doesn't require maintaining a set for fast retrieval.
     EnumerableSet.Bytes32Set internal _commitments;
 
-    event CommitmentAdded(bytes32 indexed commitment, uint256 indexed index, bytes32 root);
-
-    error NonExistingRoot(bytes32 root);
-    error PreExistingRoot(bytes32 root);
-    error InvalidRoot(bytes32 expected, bytes32 actual);
-
-    error NonExistingCommitment(bytes32 commitment);
-    error PreExistingCommitment(bytes32 commitment);
-
     constructor(uint8 treeDepth) {
-        bytes32 initialRoot = _merkleTree.setup(treeDepth, _EMPTY_LEAF_HASH, SHA256.commutativeHash);
+        bytes32 initialRoot = _merkleTree.setup(treeDepth, ImprovedMerkleTree._EMPTY_LEAF_HASH, SHA256.commutativeHash);
 
-        bool success = _roots.add(initialRoot);
-        if (!success) revert PreExistingRoot(initialRoot);
+        if (!_roots.add(initialRoot)) revert PreExistingRoot(initialRoot);
     }
 
     /// @inheritdoc ICommitmentAccumulator
@@ -51,30 +40,53 @@ contract CommitmentAccumulator is ICommitmentAccumulator {
         isContained = _containsRoot(root);
     }
 
-    function _addCommitmentUnchecked(bytes32 commitment) internal {
+    function _addCommitmentUnchecked(bytes32 commitment) internal returns (bytes32 newRoot) {
         // slither-disable-next-line unused-return
         _commitments.add(commitment);
 
-        (uint256 index, bytes32 newRoot) = _merkleTree.push(commitment, SHA256.commutativeHash);
+        uint256 index;
+        (index, newRoot) = _merkleTree.push(commitment, SHA256.commutativeHash);
 
-        // slither-disable-next-line unused-return
-        _roots.add(newRoot);
-
-        emit CommitmentAdded({ commitment: commitment, index: index, root: newRoot });
+        emit CommitmentAdded({ commitment: commitment, index: index });
     }
 
-    function _addCommitment(bytes32 commitment) internal {
+    function _addCommitment(bytes32 commitment) internal returns (bytes32 newRoot) {
         if (!_commitments.add(commitment)) {
             revert PreExistingCommitment(commitment);
         }
+        uint256 index;
+        (index, newRoot) = _merkleTree.push(commitment, SHA256.commutativeHash);
 
-        (uint256 index, bytes32 newRoot) = _merkleTree.push(commitment, SHA256.commutativeHash);
+        emit CommitmentAdded({ commitment: commitment, index: index });
+    }
 
-        if (!_roots.add(newRoot)) {
-            revert PreExistingRoot(newRoot);
+    function _findCommitmentIndex(bytes32 commitment) internal view returns (uint256 index) {
+        if (commitment == _emptyLeaf()) {
+            revert EmptyCommitment();
         }
 
-        emit CommitmentAdded({ commitment: commitment, index: index, root: newRoot });
+        index = _commitments._inner._positions[commitment];
+
+        if (index == 0) {
+            revert NonExistingCommitment(commitment);
+        }
+
+        index -= _COMMITMENT_INDEX_OFFSET;
+
+        bytes32 retrieved = _commitmentAtIndex(index);
+        if (retrieved != commitment) {
+            revert CommitmentMismatch({ expected: commitment, actual: retrieved });
+        }
+    }
+
+    function _commitmentAtIndex(uint256 index) internal view returns (bytes32 commitment) {
+        uint256 nextIndex = _merkleTree._nextLeafIndex;
+        // TODO test: index >= nextIndex
+        if (index + 1 > nextIndex) {
+            revert CommitmentIndexOutOfBounds({ current: index, limit: nextIndex });
+        }
+
+        commitment = _commitments.at(index);
     }
 
     function _checkRootPreExistence(bytes32 root) internal view {
@@ -100,11 +112,20 @@ contract CommitmentAccumulator is ICommitmentAccumulator {
         }
     }
 
+    function _emptyLeaf() internal view returns (bytes32 emptyLeaf) {
+        emptyLeaf = _merkleTree._zeros[0];
+    }
+
     function _latestRoot() internal view returns (bytes32 root) {
         root = _roots.at(_roots.length() - 1);
     }
 
     function _containsRoot(bytes32 root) internal view returns (bool isContained) {
         isContained = _roots.contains(root);
+    }
+
+    /// @dev Tree's depth (set at initialization)
+    function _depth(MerkleTree.Bytes32PushTree storage self) internal view returns (uint256 depth) {
+        depth = self._zeros.length;
     }
 }
