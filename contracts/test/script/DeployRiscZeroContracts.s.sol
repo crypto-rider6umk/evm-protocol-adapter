@@ -17,10 +17,14 @@ contract DeployRiscZeroContracts is Script {
         )
     {
         vm.startBroadcast(msg.sender);
+
         groth16Verifier = new RiscZeroGroth16Verifier(ControlID.CONTROL_ROOT, ControlID.BN254_CONTROL_ID);
+
         emergencyStop = new RiscZeroVerifierEmergencyStop({_verifier: groth16Verifier, guardian: msg.sender});
+
         router = new RiscZeroVerifierRouter({admin: msg.sender});
         router.addVerifier({selector: groth16Verifier.SELECTOR(), verifier: emergencyStop});
+
         vm.stopBroadcast();
     }
 }
